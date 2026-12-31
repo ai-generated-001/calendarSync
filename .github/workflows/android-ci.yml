@@ -3,12 +3,18 @@ name: Android CI
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -55,9 +61,32 @@ jobs:
         if: always()
         run: rm -f app/release.jks
 
+      - name: Prepare APK filename
+        id: package
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" = "tag" ]; then
+            VERSION="$REF_NAME"
+          else
+            VERSION="${GITHUB_SHA::7}"
+          fi
+          APK_PATH="dist/CalendarSync-${VERSION}.apk"
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "$APK_PATH"
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+
       - name: Upload release APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: CalendarSync-release-apk
-          path: app/build/outputs/apk/release/app-release.apk
+          path: ${{ steps.package.outputs.apk_path }}
+          archive: false
           retention-days: 30
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: ${{ steps.package.outputs.apk_path }}
+          generate_release_notes: true
