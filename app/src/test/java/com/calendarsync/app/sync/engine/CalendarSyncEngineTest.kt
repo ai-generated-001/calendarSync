@@ -217,7 +217,10 @@ class CalendarSyncEngineTest {
         val authRepo = object : AuthRepository {
             override fun observeAccountState(): Flow<AuthAccountState> =
                 flowOf(AuthAccountState(true, "user@example.com"))
-            override fun buildAuthorizationIntent(clientId: String): Intent = error("unused")
+            override fun observeAuthFlowEvent(): Flow<com.calendarsync.app.domain.repository.AuthFlowEvent?> =
+                flowOf(null)
+            override fun clearAuthFlowEvent() {}
+            override fun startAuthorizationFlow(activity: android.app.Activity, clientId: String) = error("unused")
             override suspend fun handleAuthorizationResponse(intent: Intent): Result<String?> = error("unused")
             override suspend fun getValidAccessToken(): String = "fake_token"
             override suspend fun signOut() {}

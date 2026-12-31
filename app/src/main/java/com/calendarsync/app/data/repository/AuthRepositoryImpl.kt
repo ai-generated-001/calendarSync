@@ -1,8 +1,10 @@
 package com.calendarsync.app.data.repository
 
+import android.app.Activity
 import android.content.Intent
 import com.calendarsync.app.data.remote.auth.GoogleAuthManager
 import com.calendarsync.app.domain.repository.AuthAccountState
+import com.calendarsync.app.domain.repository.AuthFlowEvent
 import com.calendarsync.app.domain.repository.AuthRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -22,8 +24,12 @@ class AuthRepositoryImpl @Inject constructor(
             )
         }
 
-    override fun buildAuthorizationIntent(clientId: String): Intent =
-        authManager.buildAuthorizationIntent(clientId)
+    override fun observeAuthFlowEvent(): Flow<AuthFlowEvent?> = authManager.authFlowEvent
+
+    override fun clearAuthFlowEvent() = authManager.clearAuthFlowEvent()
+
+    override fun startAuthorizationFlow(activity: Activity, clientId: String) =
+        authManager.startAuthorizationFlow(activity, clientId)
 
     override suspend fun handleAuthorizationResponse(intent: Intent): Result<String?> =
         authManager.handleAuthorizationResponse(intent)

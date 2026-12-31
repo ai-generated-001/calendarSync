@@ -1,11 +1,12 @@
 package com.calendarsync.app.ui.dashboard
 
-import android.content.Intent
+import android.app.Activity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.calendarsync.app.data.local.prefs.SyncPreferencesDataSource
 import com.calendarsync.app.domain.model.SyncResult
 import com.calendarsync.app.domain.repository.AuthAccountState
+import com.calendarsync.app.domain.repository.AuthFlowEvent
 import com.calendarsync.app.domain.repository.AuthRepository
 import com.calendarsync.app.domain.repository.MappingRepository
 import com.calendarsync.app.sync.engine.CalendarSyncEngine
@@ -24,6 +25,7 @@ data class DashboardUiState(
     val effectiveOAuthClientId: String = "",
     val enabledMappingsCount: Int = 0,
     val lastSyncedAtEpochMs: Long? = null,
+    val isSigningIn: Boolean = false,
     val isSyncing: Boolean = false,
     val isPreviewing: Boolean = false,
     val previewResults: List<SyncResult>? = null,
@@ -46,14 +48,39 @@ class DashboardViewModel @Inject constructor(
     private val statusMessage = MutableStateFlow<String?>(null)
     private val errorMessage = MutableStateFlow<String?>(null)
 
+    init {
+        viewModelScope.launch {
+            authRepository.observeAuthFlowEvent().collect { event ->
+                when (event) {
+                    is AuthFlowEvent.InProgress -> {
+                        errorMessage.value = null
+                        statusMessage.value = "Completing Google sign-in..."
+                    }
+                    is AuthFlowEvent.Success -> {
+                        errorMessage.value = null
+                        statusMessage.value = "Signed in as ${event.email}"
+                        authRepository.clearAuthFlowEvent()
+                    }
+                    is AuthFlowEvent.Error -> {
+                        statusMessage.value = null
+                        errorMessage.value = event.message
+                        authRepository.clearAuthFlowEvent()
+                    }
+                    null -> Unit
+                }
+            }
+        }
+    }
+
     val uiState: StateFlow<DashboardUiState> = combine(
         authRepository.observeAccountState(),
         mappingRepository.observeMappings(),
         prefsDataSource.settings,
+        authRepository.observeAuthFlowEvent(),
         combine(isSyncing, isPreviewing, previewResults, statusMessage, errorMessage) { s, p, pr, msg, err ->
             TransientState(s, p, pr, msg, err)
         },
-    ) { account, mappings, settings, t ->
+    ) { account, mappings, settings, authEvent, t ->
         val enabled = mappings.filter { it.enabled }
         val lastSync = mappings.mapNotNull { it.lastSyncedAtEpochMs }.maxOrNull()
         DashboardUiState(
@@ -61,6 +88,7 @@ class DashboardViewModel @Inject constructor(
             effectiveOAuthClientId = settings.effectiveOAuthClientId,
             enabledMappingsCount = enabled.size,
             lastSyncedAtEpochMs = lastSync,
+            isSigningIn = authEvent is AuthFlowEvent.InProgress,
             isSyncing = t.isSyncing,
             isPreviewing = t.isPreviewing,
             previewResults = t.previewResults,
@@ -77,31 +105,18 @@ class DashboardViewModel @Inject constructor(
         val errorMessage: String?,
     )
 
-    fun buildSignInIntent(): Intent? {
+    fun startSignIn(activity: Activity) {
         val clientId = uiState.value.effectiveOAuthClientId
         if (clientId.isBlank()) {
             errorMessage.value = "Set your Google OAuth Client ID in Settings first."
-            return null
-        }
-        errorMessage.value = null
-        return authRepository.buildAuthorizationIntent(clientId)
-    }
-
-    fun handleAuthResult(intent: Intent?) {
-        if (intent == null) {
-            statusMessage.value = "Sign-in cancelled."
             return
         }
-        viewModelScope.launch {
-            errorMessage.value = null
-            statusMessage.value = null
-            val result = authRepository.handleAuthorizationResponse(intent)
-            result.onSuccess { email ->
-                statusMessage.value = "Signed in as ${email ?: "Google Account"}"
-                syncScheduler.scheduleLocalChangeTrigger()
-            }.onFailure { ex ->
-                errorMessage.value = ex.message ?: "OAuth sign-in failed."
-            }
+        errorMessage.value = null
+        statusMessage.value = null
+        runCatching {
+            authRepository.startAuthorizationFlow(activity, clientId)
+        }.onFailure { ex ->
+            errorMessage.value = ex.message ?: "Unable to launch Google sign-in."
         }
     }
 

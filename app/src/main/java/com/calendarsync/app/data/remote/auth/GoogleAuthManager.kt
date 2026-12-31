@@ -1,9 +1,12 @@
 package com.calendarsync.app.data.remote.auth
 
+import android.app.Activity
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import com.calendarsync.app.BuildConfig
+import com.calendarsync.app.domain.repository.AuthFlowEvent
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,7 +31,7 @@ import javax.inject.Singleton
 import kotlin.coroutines.resume
 
 /**
- * Browser-based OAuth 2.0 + PKCE manager using AppAuth-Android.
+ * Browser-based OAuth 2.0 + PKCE manager using AppAuth-Android's PendingIntent flow.
  * Requires zero Google Play Services dependencies (safe for ColorOS China ROM).
  */
 @Singleton
@@ -49,8 +52,16 @@ class GoogleAuthManager @Inject constructor(
     private val _signedInEmail = MutableStateFlow(loadEmailIfAuthorized())
     val signedInEmail: StateFlow<String?> = _signedInEmail.asStateFlow()
 
-    fun buildAuthorizationIntent(clientId: String): Intent {
-        val authService = AuthorizationService(context)
+    private val _authFlowEvent = MutableStateFlow<AuthFlowEvent?>(null)
+    val authFlowEvent: StateFlow<AuthFlowEvent?> = _authFlowEvent.asStateFlow()
+
+    fun clearAuthFlowEvent() {
+        _authFlowEvent.value = null
+    }
+
+    fun startAuthorizationFlow(activity: Activity, clientId: String) {
+        _authFlowEvent.value = AuthFlowEvent.InProgress
+        val authService = AuthorizationService(activity)
         val request = AuthorizationRequest.Builder(
             serviceConfig,
             clientId.trim(),
@@ -63,18 +74,45 @@ class GoogleAuthManager @Inject constructor(
                 "https://www.googleapis.com/auth/calendar",
             )
             .build()
-        return authService.getAuthorizationRequestIntent(request)
+
+        val completeIntent = Intent(activity, activity::class.java).apply {
+            action = ACTION_AUTH_COMPLETE
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val cancelIntent = Intent(activity, activity::class.java).apply {
+            action = ACTION_AUTH_CANCELLED
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        val completePendingIntent = PendingIntent.getActivity(activity, REQ_CODE_COMPLETE, completeIntent, flags)
+        val cancelPendingIntent = PendingIntent.getActivity(activity, REQ_CODE_CANCEL, cancelIntent, flags)
+
+        authService.performAuthorizationRequest(request, completePendingIntent, cancelPendingIntent)
     }
 
     suspend fun handleAuthorizationResponse(intent: Intent): Result<String?> {
+        intent.putExtra(EXTRA_AUTH_HANDLED, true)
         val response = AuthorizationResponse.fromIntent(intent)
         val exception = AuthorizationException.fromIntent(intent)
 
         if (exception != null) {
+            val message = if (exception.code == AuthorizationException.GeneralErrors.USER_CANCELED_AUTH_FLOW.code) {
+                "Sign-in was cancelled before returning to the app. If you completed Google sign-in, try using Chrome or a browser that allows custom-scheme redirects (com.calendarsync.app:/oauth2redirect)."
+            } else {
+                exception.errorDescription ?: exception.message ?: "OAuth sign-in failed (${exception.code})."
+            }
+            _authFlowEvent.value = AuthFlowEvent.Error(message)
             return Result.failure(exception)
         }
         if (response == null) {
-            return Result.failure(IllegalStateException("Authorization was cancelled or returned no response."))
+            val msg = if (intent.action == ACTION_AUTH_CANCELLED) {
+                "Sign-in was cancelled before returning to the app."
+            } else {
+                "Authorization returned no response."
+            }
+            _authFlowEvent.value = AuthFlowEvent.Error(msg)
+            return Result.failure(IllegalStateException(msg))
         }
 
         val state = AuthState(response, null)
@@ -95,11 +133,16 @@ class GoogleAuthManager @Inject constructor(
             authService.dispose()
         }
 
-        val accessToken = tokenResult.getOrElse { return Result.failure(it) }
+        val accessToken = tokenResult.getOrElse { err ->
+            val msg = err.message ?: "Token exchange failed."
+            _authFlowEvent.value = AuthFlowEvent.Error(msg)
+            return Result.failure(err)
+        }
         val email = accessToken?.let { fetchUserEmail(it) } ?: "Google Account"
         authState = state
         persistEmail(email)
         _signedInEmail.value = email
+        _authFlowEvent.value = AuthFlowEvent.Success(email)
         return Result.success(email)
     }
 
@@ -126,6 +169,7 @@ class GoogleAuthManager @Inject constructor(
         authState = AuthState()
         prefs.edit().clear().apply()
         _signedInEmail.value = null
+        _authFlowEvent.value = null
     }
 
     private suspend fun fetchUserEmail(accessToken: String): String? = withContext(Dispatchers.IO) {
@@ -164,8 +208,21 @@ class GoogleAuthManager @Inject constructor(
     }
 
     companion object {
+        const val ACTION_AUTH_COMPLETE = "com.calendarsync.app.ACTION_AUTH_COMPLETE"
+        const val ACTION_AUTH_CANCELLED = "com.calendarsync.app.ACTION_AUTH_CANCELLED"
+        const val EXTRA_AUTH_HANDLED = "com.calendarsync.app.EXTRA_AUTH_HANDLED"
+        private const val REQ_CODE_COMPLETE = 9001
+        private const val REQ_CODE_CANCEL = 9002
         private const val PREFS_NAME = "auth_state"
         private const val KEY_AUTH_STATE = "appauth_state_json"
         private const val KEY_USER_EMAIL = "user_email"
+
+        fun isAuthCallbackIntent(intent: Intent?): Boolean {
+            if (intent == null || intent.getBooleanExtra(EXTRA_AUTH_HANDLED, false)) return false
+            return intent.action == ACTION_AUTH_COMPLETE ||
+                intent.action == ACTION_AUTH_CANCELLED ||
+                AuthorizationResponse.fromIntent(intent) != null ||
+                AuthorizationException.fromIntent(intent) != null
+        }
     }
 }

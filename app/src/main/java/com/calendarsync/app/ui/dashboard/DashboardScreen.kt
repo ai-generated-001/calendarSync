@@ -1,6 +1,9 @@
 package com.calendarsync.app.ui.dashboard
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -76,12 +79,6 @@ fun DashboardScreen(
         hasCalendarPerms = hasCalendarPermissions(context)
     }
 
-    val authLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { activityResult ->
-        viewModel.handleAuthResult(activityResult.data)
-    }
-
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -153,11 +150,20 @@ fun DashboardScreen(
                     )
                     Button(
                         onClick = {
-                            val intent = viewModel.buildSignInIntent()
-                            if (intent != null) authLauncher.launch(intent)
+                            context.findActivity()?.let { activity ->
+                                viewModel.startSignIn(activity)
+                            }
                         },
+                        enabled = !state.isSigningIn,
                     ) {
-                        Text("Sign in with Google")
+                        if (state.isSigningIn) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.height(18.dp),
+                            )
+                        } else {
+                            Text("Sign in with Google")
+                        }
                     }
                 }
             }
@@ -292,8 +298,14 @@ private fun DryRunPreviewDialog(
     )
 }
 
-private fun hasCalendarPermissions(context: android.content.Context): Boolean {
+private fun hasCalendarPermissions(context: Context): Boolean {
     val read = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
     val write = ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
     return read && write
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
