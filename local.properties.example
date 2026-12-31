@@ -8,3 +8,9 @@ GOOGLE_OAUTH_CLIENT_ID=
 
 ## Custom redirect URI registered with AppAuth (must match appAuthRedirectScheme in build.gradle.kts)
 GOOGLE_OAUTH_REDIRECT_URI=com.calendarsync.app:/oauth2redirect
+
+## Optional permanent release signing keystore (never commit the .jks file or passwords!)
+# RELEASE_STORE_FILE=/path/to/calendarsync-release.jks
+# RELEASE_STORE_PASSWORD=
+# RELEASE_KEY_ALIAS=calendarsync
+# RELEASE_KEY_PASSWORD=

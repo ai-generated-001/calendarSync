@@ -15,9 +15,29 @@ val localProps = Properties().apply {
     }
 }
 
-val googleOAuthClientId: String = localProps.getProperty("GOOGLE_OAUTH_CLIENT_ID", "")
+val googleOAuthClientId: String =
+    localProps.getProperty("GOOGLE_OAUTH_CLIENT_ID")
+        ?: System.getenv("GOOGLE_OAUTH_CLIENT_ID")
+        ?: ""
 val googleOAuthRedirectUri: String =
-    localProps.getProperty("GOOGLE_OAUTH_REDIRECT_URI", "com.calendarsync.app:/oauth2redirect")
+    localProps.getProperty("GOOGLE_OAUTH_REDIRECT_URI")
+        ?: System.getenv("GOOGLE_OAUTH_REDIRECT_URI")
+        ?: "com.calendarsync.app:/oauth2redirect"
+
+val releaseStoreFilePath: String? =
+    localProps.getProperty("RELEASE_STORE_FILE") ?: System.getenv("RELEASE_STORE_FILE")
+val releaseStorePassword: String? =
+    localProps.getProperty("RELEASE_STORE_PASSWORD") ?: System.getenv("RELEASE_STORE_PASSWORD")
+val releaseKeyAlias: String? =
+    localProps.getProperty("RELEASE_KEY_ALIAS") ?: System.getenv("RELEASE_KEY_ALIAS")
+val releaseKeyPassword: String? =
+    localProps.getProperty("RELEASE_KEY_PASSWORD") ?: System.getenv("RELEASE_KEY_PASSWORD")
+val hasReleaseSigning: Boolean =
+    !releaseStoreFilePath.isNullOrBlank() &&
+        !releaseStorePassword.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPassword.isNullOrBlank() &&
+        file(releaseStoreFilePath).exists()
 
 android {
     namespace = "com.calendarsync.app"
@@ -42,11 +62,26 @@ android {
         buildConfigField("String", "GOOGLE_OAUTH_REDIRECT_URI", "\"$googleOAuthRedirectUri\"")
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStoreFilePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
