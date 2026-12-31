@@ -19,29 +19,41 @@ import javax.inject.Singleton
 @Singleton
 class EventMapper @Inject constructor() {
 
-    fun toGoogleDto(event: CalendarEvent): GoogleEventDto {
-        val (startDto, endDto) = if (event.allDay) {
-            val startDate = Instant.ofEpochMilli(event.startEpochMs).atZone(ZoneOffset.UTC).toLocalDate()
-            val endDate = Instant.ofEpochMilli(event.endEpochMs).atZone(ZoneOffset.UTC).toLocalDate()
-            GoogleEventDateTimeDto(date = startDate.format(DateTimeFormatter.ISO_LOCAL_DATE)) to
-                GoogleEventDateTimeDto(date = endDate.format(DateTimeFormatter.ISO_LOCAL_DATE))
-        } else {
-            GoogleEventDateTimeDto(
-                dateTime = Instant.ofEpochMilli(event.startEpochMs).toString(),
-                timeZone = event.timeZoneId,
-            ) to GoogleEventDateTimeDto(
-                dateTime = Instant.ofEpochMilli(event.endEpochMs).toString(),
-                timeZone = event.timeZoneId,
-            )
+    fun toGoogleDto(
+        event: CalendarEvent,
+        parentGoogleEventId: String? = null,
+    ): GoogleEventDto {
+        val (startDto, endDto) = toDateTimePair(event.startEpochMs, event.endEpochMs, event.allDay, event.timeZoneId)
+        val normalizedRecurrence = event.recurrenceRule
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { if (it.startsWith("RRULE:", ignoreCase = true)) it else "RRULE:$it" }
+            ?.let { listOf(it) }
+
+        val originalStartDto = event.originalStartEpochMs?.let { origMs ->
+            if (event.allDay) {
+                GoogleEventDateTimeDto(
+                    date = Instant.ofEpochMilli(origMs).atZone(ZoneOffset.UTC).toLocalDate()
+                        .format(DateTimeFormatter.ISO_LOCAL_DATE),
+                )
+            } else {
+                GoogleEventDateTimeDto(
+                    dateTime = Instant.ofEpochMilli(origMs).toString(),
+                    timeZone = event.timeZoneId,
+                )
+            }
         }
 
         return GoogleEventDto(
             summary = event.title,
             description = event.description.ifBlank { null },
             location = event.location.ifBlank { null },
+            status = if (event.isDeleted) "cancelled" else null,
             start = startDto,
             end = endDto,
-            recurrence = event.recurrenceRule?.let { listOf(it) },
+            recurrence = normalizedRecurrence,
+            recurringEventId = parentGoogleEventId ?: event.recurringEventId,
+            originalStartTime = originalStartDto,
             reminders = GoogleEventRemindersDto(
                 useDefault = false,
                 overrides = event.reminders.map {
@@ -52,21 +64,30 @@ class EventMapper @Inject constructor() {
     }
 
     fun toDomain(dto: GoogleEventDto): CalendarEvent? {
-        val start = dto.start ?: return null
-        val end = dto.end ?: return null
-        val allDay = start.date != null
+        val updatedMs = dto.updated?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L
+        val originalStartMs = parseGoogleDateTime(dto.originalStartTime)?.first
 
-        val startMs = if (allDay) {
-            LocalDate.parse(start.date).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-        } else {
-            Instant.parse(start.dateTime ?: return null).toEpochMilli()
+        if (dto.status == "cancelled") {
+            return CalendarEvent(
+                title = dto.summary.orEmpty(),
+                startEpochMs = originalStartMs ?: 0L,
+                endEpochMs = originalStartMs ?: 0L,
+                allDay = dto.originalStartTime?.date != null,
+                recurringEventId = dto.recurringEventId,
+                originalStartEpochMs = originalStartMs,
+                updatedAtEpochMs = updatedMs,
+                isDeleted = true,
+                iCalUid = dto.iCalUID,
+            )
         }
 
-        val endMs = if (allDay) {
-            LocalDate.parse(end.date ?: return null).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-        } else {
-            Instant.parse(end.dateTime ?: return null).toEpochMilli()
-        }
+        val (startMs, startAllDay) = parseGoogleDateTime(dto.start) ?: return null
+        val (endMs, _) = parseGoogleDateTime(dto.end) ?: return null
+        val normalizedRrule = dto.recurrence
+            ?.firstOrNull { it.startsWith("RRULE:", ignoreCase = true) || !it.contains(':') }
+            ?.trim()
+            ?.removePrefix("RRULE:")
+            ?.ifBlank { null }
 
         return CalendarEvent(
             title = dto.summary.orEmpty(),
@@ -74,16 +95,52 @@ class EventMapper @Inject constructor() {
             location = dto.location.orEmpty(),
             startEpochMs = startMs,
             endEpochMs = endMs,
-            allDay = allDay,
-            timeZoneId = start.timeZone ?: "UTC",
-            recurrenceRule = dto.recurrence?.firstOrNull(),
+            allDay = startAllDay,
+            timeZoneId = if (startAllDay) "UTC" else (dto.start?.timeZone ?: "UTC"),
+            recurrenceRule = normalizedRrule,
+            originalStartEpochMs = originalStartMs,
             recurringEventId = dto.recurringEventId,
             reminders = dto.reminders?.overrides?.map {
                 EventReminder(minutesBefore = it.minutes, method = it.method)
             }.orEmpty(),
-            updatedAtEpochMs = dto.updated?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L,
-            isDeleted = dto.status == "cancelled",
+            updatedAtEpochMs = updatedMs,
+            isDeleted = false,
             iCalUid = dto.iCalUID,
         )
+    }
+
+    private fun toDateTimePair(
+        startMs: Long,
+        endMs: Long,
+        allDay: Boolean,
+        timeZoneId: String,
+    ): Pair<GoogleEventDateTimeDto, GoogleEventDateTimeDto> = if (allDay) {
+        val startDate = Instant.ofEpochMilli(startMs).atZone(ZoneOffset.UTC).toLocalDate()
+        val endDate = Instant.ofEpochMilli(endMs).atZone(ZoneOffset.UTC).toLocalDate()
+        GoogleEventDateTimeDto(date = startDate.format(DateTimeFormatter.ISO_LOCAL_DATE)) to
+            GoogleEventDateTimeDto(date = endDate.format(DateTimeFormatter.ISO_LOCAL_DATE))
+    } else {
+        GoogleEventDateTimeDto(
+            dateTime = Instant.ofEpochMilli(startMs).toString(),
+            timeZone = timeZoneId,
+        ) to GoogleEventDateTimeDto(
+            dateTime = Instant.ofEpochMilli(endMs).toString(),
+            timeZone = timeZoneId,
+        )
+    }
+
+    private fun parseGoogleDateTime(dt: GoogleEventDateTimeDto?): Pair<Long, Boolean>? {
+        if (dt == null) return null
+        return if (dt.date != null) {
+            val ms = runCatching {
+                LocalDate.parse(dt.date).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+            }.getOrNull() ?: return null
+            ms to true
+        } else {
+            val ms = runCatching {
+                Instant.parse(dt.dateTime ?: return null).toEpochMilli()
+            }.getOrNull() ?: return null
+            ms to false
+        }
     }
 }

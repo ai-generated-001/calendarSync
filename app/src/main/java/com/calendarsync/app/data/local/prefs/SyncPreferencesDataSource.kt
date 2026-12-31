@@ -26,10 +26,14 @@ data class SyncSettings(
         get() = oauthClientIdOverride.ifBlank { BuildConfig.GOOGLE_OAUTH_CLIENT_ID }
 }
 
+interface SyncSettingsProvider {
+    val settings: Flow<SyncSettings>
+}
+
 @Singleton
 class SyncPreferencesDataSource @Inject constructor(
     @ApplicationContext private val context: Context,
-) {
+) : SyncSettingsProvider {
     private object Keys {
         val PAST_WINDOW_MONTHS = intPreferencesKey("past_window_months")
         val FUTURE_WINDOW_MONTHS = intPreferencesKey("future_window_months")
@@ -38,7 +42,7 @@ class SyncPreferencesDataSource @Inject constructor(
         val OAUTH_CLIENT_ID_OVERRIDE = stringPreferencesKey("oauth_client_id_override")
     }
 
-    val settings: Flow<SyncSettings> = context.syncPrefsDataStore.data.map { prefs ->
+    override val settings: Flow<SyncSettings> = context.syncPrefsDataStore.data.map { prefs ->
         val policyName = prefs[Keys.CONFLICT_POLICY]
         val policy = ConflictPolicy.entries.firstOrNull { it.name == policyName }
             ?: ConflictPolicy.LAST_WRITE_WINS_GOOGLE
@@ -61,5 +65,12 @@ class SyncPreferencesDataSource @Inject constructor(
 
     suspend fun updatePeriodicIntervalMinutes(minutes: Int) {
         context.syncPrefsDataStore.edit { it[Keys.PERIODIC_INTERVAL_MINUTES] = minutes.coerceAtLeast(15) }
+    }
+
+    suspend fun updateSyncWindow(pastMonths: Int, futureMonths: Int) {
+        context.syncPrefsDataStore.edit {
+            it[Keys.PAST_WINDOW_MONTHS] = pastMonths.coerceIn(1, 24)
+            it[Keys.FUTURE_WINDOW_MONTHS] = futureMonths.coerceIn(1, 36)
+        }
     }
 }

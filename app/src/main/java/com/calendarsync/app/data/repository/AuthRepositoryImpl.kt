@@ -1,5 +1,6 @@
 package com.calendarsync.app.data.repository
 
+import android.content.Intent
 import com.calendarsync.app.data.remote.auth.GoogleAuthManager
 import com.calendarsync.app.domain.repository.AuthAccountState
 import com.calendarsync.app.domain.repository.AuthRepository
@@ -20,6 +21,12 @@ class AuthRepositoryImpl @Inject constructor(
                 email = email,
             )
         }
+
+    override fun buildAuthorizationIntent(clientId: String): Intent =
+        authManager.buildAuthorizationIntent(clientId)
+
+    override suspend fun handleAuthorizationResponse(intent: Intent): Result<String?> =
+        authManager.handleAuthorizationResponse(intent)
 
     override suspend fun getValidAccessToken(): String? = authManager.getValidAccessToken()
 
