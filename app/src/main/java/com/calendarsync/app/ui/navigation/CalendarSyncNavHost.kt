@@ -2,8 +2,8 @@ package com.calendarsync.app.ui.navigation
 
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SyncAlt
 import androidx.compose.material3.Icon
@@ -34,7 +34,7 @@ private data class NavDestination(
 private val bottomDestinations = listOf(
     NavDestination("dashboard", "Home", Icons.Filled.Home),
     NavDestination("mappings", "Mappings", Icons.Filled.SyncAlt),
-    NavDestination("logs", "Logs", Icons.Filled.List),
+    NavDestination("logs", "Logs", Icons.AutoMirrored.Filled.List),
     NavDestination("settings", "Settings", Icons.Filled.Settings),
 )
 
