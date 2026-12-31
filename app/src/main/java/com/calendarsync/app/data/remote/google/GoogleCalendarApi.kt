@@ -52,4 +52,12 @@ interface GoogleCalendarApi {
         @Path("calendarId") calendarId: String,
         @Path("eventId") eventId: String,
     )
+
+    @GET("calendars/{calendarId}/events/{eventId}/instances")
+    suspend fun listEventInstances(
+        @Header("Authorization") authorization: String,
+        @Path("calendarId") calendarId: String,
+        @Path("eventId") eventId: String,
+        @Query("originalStart") originalStart: String,
+    ): GoogleEventsListResponse
 }

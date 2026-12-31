@@ -35,7 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.calendarsync.app.data.local.calendar.LocalCalendarInfo
 import com.calendarsync.app.data.remote.google.dto.GoogleCalendarListItemDto
@@ -50,6 +50,7 @@ fun MappingsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var showAddDialog by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<CalendarMapping?>(null) }
+    var editingDirection by remember { mutableStateOf<CalendarMapping?>(null) }
 
     Scaffold(
         modifier = modifier,
@@ -92,6 +93,7 @@ fun MappingsScreen(
                         MappingCard(
                             mapping = mapping,
                             onToggleEnabled = { viewModel.toggleMappingEnabled(mapping, it) },
+                            onEditDirection = { editingDirection = mapping },
                             onDelete = { pendingDelete = mapping },
                         )
                     }
@@ -109,6 +111,40 @@ fun MappingsScreen(
             onConfirm = { localCal, googleCal, direction ->
                 viewModel.addMapping(localCal, googleCal, direction)
                 showAddDialog = false
+            },
+        )
+    }
+
+    editingDirection?.let { mapping ->
+        AlertDialog(
+            onDismissRequest = { editingDirection = null },
+            title = { Text("Sync Direction") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SyncDirection.entries.forEach { dir ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    viewModel.updateDirection(mapping, dir)
+                                    editingDirection = null
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = mapping.direction == dir,
+                                onClick = {
+                                    viewModel.updateDirection(mapping, dir)
+                                    editingDirection = null
+                                },
+                            )
+                            Text(directionLabel(dir), style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { editingDirection = null }) { Text("Close") }
             },
         )
     }
@@ -141,6 +177,7 @@ fun MappingsScreen(
 private fun MappingCard(
     mapping: CalendarMapping,
     onToggleEnabled: (Boolean) -> Unit,
+    onEditDirection: () -> Unit,
     onDelete: () -> Unit,
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -150,15 +187,19 @@ private fun MappingCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onEditDirection() },
+                ) {
                     Text(
                         "${mapping.localCalendarName} ↔ ${mapping.googleCalendarName}",
                         style = MaterialTheme.typography.titleSmall,
                     )
                     Text(
-                        directionLabel(mapping.direction),
+                        "${directionLabel(mapping.direction)} • Tap to change",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                 }
                 Switch(checked = mapping.enabled, onCheckedChange = onToggleEnabled)

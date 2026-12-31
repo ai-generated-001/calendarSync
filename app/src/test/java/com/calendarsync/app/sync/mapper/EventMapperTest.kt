@@ -88,4 +88,37 @@ class EventMapperTest {
         assertEquals("P1D", IsoDurationUtils.formatDuration(86_400_000L, allDay = true))
         assertEquals("PT1H30M", IsoDurationUtils.formatDuration(5_400_000L, allDay = false))
     }
+
+    @Test
+    fun toDomain_parsesNonUtcRfc3339Offsets() {
+        val dto = GoogleEventDto(
+            id = "g_offset",
+            summary = "Beijing Meeting",
+            start = GoogleEventDateTimeDto(dateTime = "2027-01-10T09:00:00+08:00"),
+            end = GoogleEventDateTimeDto(dateTime = "2027-01-10T10:30:00+08:00"),
+            updated = "2027-01-09T12:00:00-08:00",
+        )
+
+        val domain = mapper.toDomain(dto)
+        assertNotNull(domain)
+        assertEquals(Instant.parse("2027-01-10T01:00:00Z").toEpochMilli(), domain!!.startEpochMs)
+        assertEquals(Instant.parse("2027-01-10T02:30:00Z").toEpochMilli(), domain.endEpochMs)
+        assertEquals(Instant.parse("2027-01-09T20:00:00Z").toEpochMilli(), domain.updatedAtEpochMs)
+    }
+
+    @Test
+    fun toGoogleDto_allDaySameStartAndEndBecomesNextDay() {
+        val day = LocalDate.of(2027, 2, 14).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val event = CalendarEvent(
+            title = "All Day",
+            startEpochMs = day,
+            endEpochMs = day,
+            allDay = true,
+            timeZoneId = "UTC",
+        )
+
+        val dto = mapper.toGoogleDto(event)
+        assertEquals("2027-02-14", dto.start?.date)
+        assertEquals("2027-02-15", dto.end?.date)
+    }
 }

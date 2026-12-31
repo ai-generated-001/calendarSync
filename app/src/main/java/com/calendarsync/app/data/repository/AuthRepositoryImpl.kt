@@ -28,6 +28,8 @@ class AuthRepositoryImpl @Inject constructor(
 
     override fun clearAuthFlowEvent() = authManager.clearAuthFlowEvent()
 
+    override fun resetInProgressIfIdle() = authManager.resetInProgressIfIdle()
+
     override fun startAuthorizationFlow(activity: Activity, clientId: String) =
         authManager.startAuthorizationFlow(activity, clientId)
 

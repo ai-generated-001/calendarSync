@@ -8,8 +8,10 @@ import com.calendarsync.app.domain.model.CalendarEvent
 import com.calendarsync.app.domain.model.EventReminder
 import java.time.Instant
 import java.time.LocalDate
+import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.util.TimeZone
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -64,7 +66,9 @@ class EventMapper @Inject constructor() {
     }
 
     fun toDomain(dto: GoogleEventDto): CalendarEvent? {
-        val updatedMs = dto.updated?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L
+        val updatedMs = dto.updated
+            ?.let { runCatching { OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() }
+            ?: 0L
         val originalStartMs = parseGoogleDateTime(dto.originalStartTime)?.first
 
         if (dto.status == "cancelled") {
@@ -96,7 +100,7 @@ class EventMapper @Inject constructor() {
             startEpochMs = startMs,
             endEpochMs = endMs,
             allDay = startAllDay,
-            timeZoneId = if (startAllDay) "UTC" else (dto.start?.timeZone ?: "UTC"),
+            timeZoneId = if (startAllDay) "UTC" else (dto.start?.timeZone ?: TimeZone.getDefault().id),
             recurrenceRule = normalizedRrule,
             originalStartEpochMs = originalStartMs,
             recurringEventId = dto.recurringEventId,
@@ -116,7 +120,8 @@ class EventMapper @Inject constructor() {
         timeZoneId: String,
     ): Pair<GoogleEventDateTimeDto, GoogleEventDateTimeDto> = if (allDay) {
         val startDate = Instant.ofEpochMilli(startMs).atZone(ZoneOffset.UTC).toLocalDate()
-        val endDate = Instant.ofEpochMilli(endMs).atZone(ZoneOffset.UTC).toLocalDate()
+        val rawEndDate = Instant.ofEpochMilli(endMs).atZone(ZoneOffset.UTC).toLocalDate()
+        val endDate = if (!rawEndDate.isAfter(startDate)) startDate.plusDays(1) else rawEndDate
         GoogleEventDateTimeDto(date = startDate.format(DateTimeFormatter.ISO_LOCAL_DATE)) to
             GoogleEventDateTimeDto(date = endDate.format(DateTimeFormatter.ISO_LOCAL_DATE))
     } else {
@@ -138,7 +143,7 @@ class EventMapper @Inject constructor() {
             ms to true
         } else {
             val ms = runCatching {
-                Instant.parse(dt.dateTime ?: return null).toEpochMilli()
+                OffsetDateTime.parse(dt.dateTime ?: return null).toInstant().toEpochMilli()
             }.getOrNull() ?: return null
             ms to false
         }

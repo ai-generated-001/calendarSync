@@ -17,8 +17,13 @@ import com.calendarsync.app.domain.repository.SyncLogRepository
 import com.calendarsync.app.sync.diff.ConflictWinner
 import com.calendarsync.app.sync.diff.EventDiffCalculator
 import com.calendarsync.app.sync.mapper.EventMapper
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -30,8 +35,8 @@ import javax.inject.Singleton
  * - Google syncToken incremental pulls (with HTTP 410 reset fallback)
  * - Directional sync (TWO_WAY, OS_TO_GOOGLE, GOOGLE_TO_OS)
  * - Last-write-wins conflict resolution with configurable tie-breaker
- * - Safe deletion propagation (only for tracked events)
- * - Master-before-exception ordering for recurring events
+ * - Safe deletion propagation (only for tracked events still inside the sync window)
+ * - Master-before-exception ordering for recurring events & single-instance cancellations
  * - Read-only dry-run preview mode
  */
 @Singleton
@@ -46,59 +51,64 @@ class CalendarSyncEngine @Inject constructor(
     private val diffCalculator: EventDiffCalculator,
     private val eventMapper: EventMapper,
 ) {
-    suspend fun syncAllEnabledMappings(dryRun: Boolean = false): List<SyncResult> {
-        val mappings = mappingRepository.getEnabledMappings()
-        if (mappings.isEmpty()) return emptyList()
+    private val syncMutex = Mutex()
 
-        val accessToken = authRepository.getValidAccessToken()
-        if (accessToken.isNullOrBlank()) {
-            return mappings.map { mapping ->
-                val result = SyncResult(
-                    mappingId = mapping.id,
-                    mappingName = "${mapping.localCalendarName} ↔ ${mapping.googleCalendarName}",
-                    isDryRun = dryRun,
-                    success = false,
-                    errorMessage = "Not signed in to Google account",
-                )
-                if (!dryRun) {
-                    syncLogRepository.record(result, "Skipped ${mapping.localCalendarName}: sign-in required")
+    suspend fun syncAllEnabledMappings(dryRun: Boolean = false): List<SyncResult> =
+        syncMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val mappings = mappingRepository.getEnabledMappings()
+                if (mappings.isEmpty()) return@withContext emptyList()
+
+                val accessToken = authRepository.getValidAccessToken()
+                if (accessToken.isNullOrBlank()) {
+                    return@withContext mappings.map { mapping ->
+                        val result = SyncResult(
+                            mappingId = mapping.id,
+                            mappingName = "${mapping.localCalendarName} ↔ ${mapping.googleCalendarName}",
+                            isDryRun = dryRun,
+                            success = false,
+                            errorMessage = "Not signed in to Google account",
+                        )
+                        if (!dryRun) {
+                            syncLogRepository.record(result, "Skipped ${mapping.localCalendarName}: sign-in required")
+                        }
+                        result
+                    }
                 }
-                result
+
+                val settings = prefsDataSource.settings.first()
+                val nowMs = System.currentTimeMillis()
+                val nowZoned = Instant.ofEpochMilli(nowMs).atZone(ZoneOffset.UTC)
+                val windowStartMs = nowZoned.minusMonths(settings.pastWindowMonths.toLong()).toInstant().toEpochMilli()
+                val windowEndMs = nowZoned.plusMonths(settings.futureWindowMonths.toLong()).toInstant().toEpochMilli()
+
+                mappings.map { mapping ->
+                    try {
+                        syncMapping(
+                            mapping = mapping,
+                            accessToken = accessToken,
+                            windowStartMs = windowStartMs,
+                            windowEndMs = windowEndMs,
+                            conflictPolicy = settings.conflictPolicy,
+                            nowMs = nowMs,
+                            dryRun = dryRun,
+                        )
+                    } catch (t: Throwable) {
+                        val failed = SyncResult(
+                            mappingId = mapping.id,
+                            mappingName = "${mapping.localCalendarName} ↔ ${mapping.googleCalendarName}",
+                            isDryRun = dryRun,
+                            success = false,
+                            errorMessage = t.message ?: t::class.java.simpleName,
+                        )
+                        if (!dryRun) {
+                            syncLogRepository.record(failed, "Failed ${mapping.localCalendarName}: ${failed.errorMessage}")
+                        }
+                        failed
+                    }
+                }
             }
         }
-
-        val settings = prefsDataSource.settings.first()
-        val nowMs = System.currentTimeMillis()
-        val nowZoned = Instant.ofEpochMilli(nowMs).atZone(ZoneOffset.UTC)
-        val windowStartMs = nowZoned.minusMonths(settings.pastWindowMonths.toLong()).toInstant().toEpochMilli()
-        val windowEndMs = nowZoned.plusMonths(settings.futureWindowMonths.toLong()).toInstant().toEpochMilli()
-
-        return mappings.map { mapping ->
-            try {
-                syncMapping(
-                    mapping = mapping,
-                    accessToken = accessToken,
-                    windowStartMs = windowStartMs,
-                    windowEndMs = windowEndMs,
-                    conflictPolicy = settings.conflictPolicy,
-                    nowMs = nowMs,
-                    dryRun = dryRun,
-                )
-            } catch (t: Throwable) {
-                val failed = SyncResult(
-                    mappingId = mapping.id,
-                    mappingName = "${mapping.localCalendarName} ↔ ${mapping.googleCalendarName}",
-                    isDryRun = dryRun,
-                    success = false,
-                    errorMessage = t.message ?: t::class.java.simpleName,
-                )
-                if (!dryRun) {
-                    syncLogRepository.record(failed, "Failed ${mapping.localCalendarName}: ${failed.errorMessage}")
-                }
-                failed
-            }
-        }
-    }
 
     private suspend fun syncMapping(
         mapping: CalendarMapping,
@@ -156,13 +166,19 @@ class CalendarSyncEngine @Inject constructor(
             .filter { it.localEventId !in trackedByLocal && !it.event.isDeleted }
             .sortedBy { if (it.localParentEventId == null) 0 else 1 }
         val untrackedRemoteIds = remoteById.entries
-            .filter { (id, ev) -> id !in trackedByRemote && !ev.isDeleted }
+            .filter { (id, ev) ->
+                id !in trackedByRemote && (
+                    !ev.isDeleted ||
+                        (ev.recurringEventId != null && ev.originalStartEpochMs != null)
+                    )
+            }
             .sortedBy { (_, ev) -> if (ev.recurringEventId == null) 0 else 1 }
             .map { it.key }
 
         val remoteByFingerprint = mutableMapOf<String, MutableList<String>>()
         for (remoteId in untrackedRemoteIds) {
             val ev = remoteById[remoteId] ?: continue
+            if (ev.isDeleted) continue
             remoteByFingerprint.getOrPut(diffCalculator.fingerprint(ev)) { mutableListOf() }.add(remoteId)
         }
 
@@ -200,6 +216,11 @@ class CalendarSyncEngine @Inject constructor(
         // 2. Reconcile previously tracked events
         for (tracked in trackedList) {
             val localRecord = localById[tracked.localEventId]
+            if (localRecord == null && osCalendarGateway.eventExists(tracked.localEventId)) {
+                // Event still exists locally, it simply aged out of the sync window — never delete it!
+                continue
+            }
+
             val localEvent = localRecord?.event
             val localMissingOrDeleted = localEvent == null || localEvent.isDeleted
             val localHash = localEvent?.let { diffCalculator.contentHash(it) }
@@ -207,16 +228,18 @@ class CalendarSyncEngine @Inject constructor(
             val localUpdatedAt = if (localChanged) nowMs else tracked.lastLocalUpdatedAtEpochMs
 
             val remoteEvent = remoteById[tracked.googleEventId]
-            val remotePresentInPull = remoteEvent != null
-            val remoteDeleted = (remotePresentInPull && remoteEvent!!.isDeleted) ||
-                (isFullRemotePull && !remotePresentInPull)
+            val localOutsideWindow = localEvent != null &&
+                localEvent.recurrenceRule.isNullOrBlank() &&
+                (localEvent.endEpochMs < windowStartMs || localEvent.startEpochMs > windowEndMs)
+            val remoteDeleted = (remoteEvent != null && remoteEvent.isDeleted) ||
+                (isFullRemotePull && remoteEvent == null && !localOutsideWindow)
             val remoteHash = if (remoteEvent != null && !remoteEvent.isDeleted) {
                 diffCalculator.contentHash(remoteEvent)
             } else {
                 null
             }
             val remoteChanged = remoteDeleted ||
-                (remotePresentInPull && remoteHash != null && remoteHash != tracked.contentHash)
+                (remoteEvent != null && remoteHash != null && remoteHash != tracked.contentHash)
             val remoteUpdatedAt = when {
                 remoteEvent != null && remoteEvent.updatedAtEpochMs > 0L -> remoteEvent.updatedAtEpochMs
                 remoteChanged -> nowMs
@@ -257,7 +280,7 @@ class CalendarSyncEngine @Inject constructor(
                         syncedEventDao.deleteById(tracked.id)
                     }
                     deletedRemote++
-                } else if (localEvent != null && localHash != null) {
+                } else if (localHash != null) {
                     val parentRemoteId = localRecord.localParentEventId?.let { localToRemoteId[it] }
                     if (!dryRun) {
                         val updatedDto = googleCalendarGateway.updateEvent(
@@ -266,9 +289,7 @@ class CalendarSyncEngine @Inject constructor(
                             eventId = tracked.googleEventId,
                             event = eventMapper.toGoogleDto(localEvent, parentGoogleEventId = parentRemoteId),
                         )
-                        val updatedRemoteMs = updatedDto.updated
-                            ?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
-                            ?: nowMs
+                        val updatedRemoteMs = parseUpdatedEpochMs(updatedDto.updated, nowMs)
                         syncedEventDao.upsert(
                             tracked.copy(
                                 contentHash = localHash,
@@ -309,16 +330,32 @@ class CalendarSyncEngine @Inject constructor(
             for (localRecord in untrackedLocals) {
                 if (localRecord.localEventId in matchedLocalIds) continue
                 val parentRemoteId = localRecord.localParentEventId?.let { localToRemoteId[it] }
+                val isException = parentRemoteId != null && localRecord.event.originalStartEpochMs != null
                 if (!dryRun) {
-                    val createdDto = googleCalendarGateway.createEvent(
-                        accessToken = accessToken,
-                        calendarId = mapping.googleCalendarId,
-                        event = eventMapper.toGoogleDto(localRecord.event, parentGoogleEventId = parentRemoteId),
-                    )
-                    val remoteId = createdDto.id ?: continue
-                    val remoteMs = createdDto.updated
-                        ?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
-                        ?: nowMs
+                    val dto = eventMapper.toGoogleDto(localRecord.event, parentGoogleEventId = parentRemoteId)
+                    val savedDto = if (isException) {
+                        val instanceId = googleCalendarGateway.findRecurringInstanceId(
+                            accessToken = accessToken,
+                            calendarId = mapping.googleCalendarId,
+                            masterEventId = parentRemoteId,
+                            originalStartEpochMs = localRecord.event.originalStartEpochMs,
+                            allDay = localRecord.event.allDay,
+                        ) ?: continue
+                        googleCalendarGateway.updateEvent(
+                            accessToken = accessToken,
+                            calendarId = mapping.googleCalendarId,
+                            eventId = instanceId,
+                            event = dto,
+                        )
+                    } else {
+                        googleCalendarGateway.createEvent(
+                            accessToken = accessToken,
+                            calendarId = mapping.googleCalendarId,
+                            event = dto,
+                        )
+                    }
+                    val remoteId = savedDto.id ?: continue
+                    val remoteMs = parseUpdatedEpochMs(savedDto.updated, nowMs)
                     localToRemoteId[localRecord.localEventId] = remoteId
                     remoteToLocalId[remoteId] = localRecord.localEventId
                     syncedEventDao.upsert(
@@ -326,7 +363,7 @@ class CalendarSyncEngine @Inject constructor(
                             mappingId = mapping.id,
                             localEventId = localRecord.localEventId,
                             googleEventId = remoteId,
-                            iCalUid = createdDto.iCalUID ?: localRecord.event.iCalUid,
+                            iCalUid = savedDto.iCalUID ?: localRecord.event.iCalUid,
                             contentHash = diffCalculator.contentHash(localRecord.event),
                             lastLocalUpdatedAtEpochMs = nowMs,
                             lastRemoteUpdatedAtEpochMs = remoteMs,
@@ -338,12 +375,13 @@ class CalendarSyncEngine @Inject constructor(
             }
         }
 
-        // 4. Pull untracked remote events (masters before exceptions)
+        // 4. Pull untracked remote events (masters before exceptions, including cancelled exceptions)
         if (allowPull) {
             for (remoteId in untrackedRemoteIds) {
                 if (remoteId in matchedRemoteIds) continue
                 val remoteEvent = remoteById[remoteId] ?: continue
                 val parentLocalId = remoteEvent.recurringEventId?.let { remoteToLocalId[it] }
+                if (remoteEvent.isDeleted && parentLocalId == null) continue
                 if (!dryRun) {
                     val newLocalId = osCalendarGateway.createEvent(
                         localCalendarId = mapping.localCalendarId,
@@ -413,4 +451,8 @@ class CalendarSyncEngine @Inject constructor(
         val details = if (parts.isEmpty()) "No changes" else parts.joinToString(", ")
         return "${r.mappingName}: $details"
     }
+
+    private fun parseUpdatedEpochMs(raw: String?, fallbackMs: Long): Long =
+        raw?.let { runCatching { OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() }
+            ?: fallbackMs
 }

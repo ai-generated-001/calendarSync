@@ -19,6 +19,7 @@ interface AuthRepository {
     fun observeAccountState(): Flow<AuthAccountState>
     fun observeAuthFlowEvent(): Flow<AuthFlowEvent?>
     fun clearAuthFlowEvent()
+    fun resetInProgressIfIdle()
     fun startAuthorizationFlow(activity: Activity, clientId: String)
     suspend fun handleAuthorizationResponse(intent: Intent): Result<String?>
     suspend fun getValidAccessToken(): String?

@@ -44,6 +44,7 @@ interface OsCalendarGateway {
 
     fun updateEvent(localEventId: Long, event: CalendarEvent)
     fun deleteEvent(localEventId: Long)
+    fun eventExists(localEventId: Long): Boolean
 }
 
 /**
@@ -138,7 +139,7 @@ class OsCalendarDataSource @Inject constructor(
             windowStartEpochMs.toString(),
         )
 
-        val records = mutableListOf<LocalEventRecord>()
+        val rawRecords = mutableListOf<LocalEventRecord>()
         context.contentResolver.query(
             CalendarContract.Events.CONTENT_URI,
             projection,
@@ -171,9 +172,7 @@ class OsCalendarDataSource @Inject constructor(
                 val status = cursor.getInt(12)
                 val uid = cursor.getString(13)?.ifBlank { null }
 
-                val reminders = queryReminders(eventId)
-
-                records += LocalEventRecord(
+                rawRecords += LocalEventRecord(
                     localEventId = eventId,
                     localParentEventId = parentId,
                     event = CalendarEvent(
@@ -186,14 +185,17 @@ class OsCalendarDataSource @Inject constructor(
                         timeZoneId = if (allDay) "UTC" else timeZoneId,
                         recurrenceRule = rrule,
                         originalStartEpochMs = originalInstanceTime,
-                        reminders = reminders,
+                        reminders = emptyList(),
                         isDeleted = status == CalendarContract.Events.STATUS_CANCELED,
                         iCalUid = uid,
                     ),
                 )
             }
         }
-        return records
+        val remindersByEvent = queryRemindersForEvents(rawRecords.map { it.localEventId })
+        return rawRecords.map { rec ->
+            rec.copy(event = rec.event.copy(reminders = remindersByEvent[rec.localEventId].orEmpty()))
+        }
     }
 
     override fun createEvent(
@@ -219,6 +221,17 @@ class OsCalendarDataSource @Inject constructor(
     override fun deleteEvent(localEventId: Long) {
         val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, localEventId)
         context.contentResolver.delete(uri, null, null)
+    }
+
+    override fun eventExists(localEventId: Long): Boolean {
+        val projection = arrayOf(CalendarContract.Events._ID)
+        return context.contentResolver.query(
+            CalendarContract.Events.CONTENT_URI,
+            projection,
+            "${CalendarContract.Events._ID} = ? AND ${CalendarContract.Events.DELETED} = 0",
+            arrayOf(localEventId.toString()),
+            null,
+        )?.use { it.moveToFirst() } ?: false
     }
 
     private fun buildEventContentValues(
@@ -270,29 +283,37 @@ class OsCalendarDataSource @Inject constructor(
         }
     }
 
-    private fun queryReminders(eventId: Long): List<EventReminder> {
+    private fun queryRemindersForEvents(eventIds: List<Long>): Map<Long, List<EventReminder>> {
+        if (eventIds.isEmpty()) return emptyMap()
         val projection = arrayOf(
+            CalendarContract.Reminders.EVENT_ID,
             CalendarContract.Reminders.MINUTES,
             CalendarContract.Reminders.METHOD,
         )
-        val reminders = mutableListOf<EventReminder>()
-        context.contentResolver.query(
-            CalendarContract.Reminders.CONTENT_URI,
-            projection,
-            "${CalendarContract.Reminders.EVENT_ID} = ?",
-            arrayOf(eventId.toString()),
-            null,
-        )?.use { cursor ->
-            while (cursor.moveToNext()) {
-                val minutes = cursor.getInt(0)
-                val method = when (cursor.getInt(1)) {
-                    CalendarContract.Reminders.METHOD_EMAIL -> "email"
-                    else -> "popup"
+        val result = mutableMapOf<Long, MutableList<EventReminder>>()
+        eventIds.chunked(500).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            val args = chunk.map { it.toString() }.toTypedArray()
+            context.contentResolver.query(
+                CalendarContract.Reminders.CONTENT_URI,
+                projection,
+                "${CalendarContract.Reminders.EVENT_ID} IN ($placeholders)",
+                args,
+                null,
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val eventId = cursor.getLong(0)
+                    val minutes = cursor.getInt(1)
+                    val method = when (cursor.getInt(2)) {
+                        CalendarContract.Reminders.METHOD_EMAIL -> "email"
+                        else -> "popup"
+                    }
+                    result.getOrPut(eventId) { mutableListOf() }
+                        .add(EventReminder(minutesBefore = minutes, method = method))
                 }
-                reminders += EventReminder(minutesBefore = minutes, method = method)
             }
         }
-        return reminders
+        return result
     }
 
     private fun replaceReminders(eventId: Long, reminders: List<EventReminder>) {

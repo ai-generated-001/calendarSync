@@ -4,6 +4,8 @@ import com.calendarsync.app.data.remote.google.dto.GoogleCalendarListItemDto
 import com.calendarsync.app.data.remote.google.dto.GoogleEventDto
 import retrofit2.HttpException
 import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -22,6 +24,14 @@ interface GoogleCalendarGateway {
         windowStartEpochMs: Long,
         windowEndEpochMs: Long,
     ): RemotePullResult
+
+    suspend fun findRecurringInstanceId(
+        accessToken: String,
+        calendarId: String,
+        masterEventId: String,
+        originalStartEpochMs: Long,
+        allDay: Boolean,
+    ): String?
 
     suspend fun createEvent(
         accessToken: String,
@@ -91,6 +101,30 @@ class GoogleCalendarGatewayImpl @Inject constructor(
                 throw e
             }
         }
+    }
+
+    override suspend fun findRecurringInstanceId(
+        accessToken: String,
+        calendarId: String,
+        masterEventId: String,
+        originalStartEpochMs: Long,
+        allDay: Boolean,
+    ): String? {
+        val originalStart = if (allDay) {
+            Instant.ofEpochMilli(originalStartEpochMs)
+                .atZone(ZoneOffset.UTC)
+                .toLocalDate()
+                .format(DateTimeFormatter.ISO_LOCAL_DATE)
+        } else {
+            Instant.ofEpochMilli(originalStartEpochMs).toString()
+        }
+        val response = api.listEventInstances(
+            authorization = "Bearer $accessToken",
+            calendarId = calendarId,
+            eventId = masterEventId,
+            originalStart = originalStart,
+        )
+        return response.items.firstOrNull()?.id
     }
 
     private suspend fun fetchAllPages(

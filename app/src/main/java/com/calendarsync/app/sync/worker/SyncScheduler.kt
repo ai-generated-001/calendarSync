@@ -32,14 +32,15 @@ class SyncScheduler @Inject constructor(
         )
     }
 
-    fun schedulePeriodicSync(intervalMinutes: Long = 30L) {
+    fun schedulePeriodicSync(intervalMinutes: Long = 30L, replaceExisting: Boolean = true) {
         val safeInterval = intervalMinutes.coerceAtLeast(15L)
         val request = PeriodicWorkRequestBuilder<CalendarSyncWorker>(safeInterval, TimeUnit.MINUTES)
             .setConstraints(networkConnectedConstraint())
             .build()
+        val policy = if (replaceExisting) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP
         workManager.enqueueUniquePeriodicWork(
             UNIQUE_PERIODIC_WORK,
-            ExistingPeriodicWorkPolicy.UPDATE,
+            policy,
             request,
         )
     }

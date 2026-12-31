@@ -192,6 +192,42 @@ class CalendarSyncEngineTest {
         assertTrue(local.events.isEmpty())
     }
 
+    @Test
+    fun outOfWindowTrackedEvent_isNotDeleted() = runTest {
+        val oldStart = Instant.parse("2020-01-01T09:00:00Z").toEpochMilli()
+        val oldEnd = oldStart + 3_600_000L
+        val oldEvent = CalendarEvent(title = "Old Event", startEpochMs = oldStart, endEpochMs = oldEnd)
+        val local = FakeOsCalendarGateway(existingIds = mutableSetOf(1L)) // not returned in window, but still exists!
+        val remote = FakeGoogleCalendarGateway(
+            events = mutableMapOf("g_old" to mapper.toGoogleDto(oldEvent).copy(id = "g_old")),
+        )
+        val dao = FakeSyncedEventDao().apply {
+            rows += SyncedEventEntity(
+                id = 1L,
+                mappingId = 1L,
+                localEventId = 1L,
+                googleEventId = "g_old",
+                iCalUid = null,
+                contentHash = diffCalculator.contentHash(oldEvent),
+                lastLocalUpdatedAtEpochMs = 100L,
+                lastRemoteUpdatedAtEpochMs = 100L,
+                lastSyncedAtEpochMs = 100L,
+            )
+        }
+        val engine = buildEngine(
+            direction = SyncDirection.TWO_WAY,
+            local = local,
+            remote = remote,
+            dao = dao,
+        )
+
+        val res = engine.syncAllEnabledMappings().single()
+        assertEquals(0, res.deletedRemote)
+        assertEquals(0, res.deletedLocal)
+        assertTrue(remote.events.containsKey("g_old"))
+        assertEquals(1, dao.rows.size)
+    }
+
     private fun buildEngine(
         direction: SyncDirection,
         local: FakeOsCalendarGateway,
@@ -220,6 +256,7 @@ class CalendarSyncEngineTest {
             override fun observeAuthFlowEvent(): Flow<com.calendarsync.app.domain.repository.AuthFlowEvent?> =
                 flowOf(null)
             override fun clearAuthFlowEvent() {}
+            override fun resetInProgressIfIdle() {}
             override fun startAuthorizationFlow(activity: android.app.Activity, clientId: String) = error("unused")
             override suspend fun handleAuthorizationResponse(intent: Intent): Result<String?> = error("unused")
             override suspend fun getValidAccessToken(): String = "fake_token"
@@ -287,6 +324,7 @@ class CalendarSyncEngineTest {
 
     private class FakeOsCalendarGateway(
         val events: MutableMap<Long, LocalEventRecord> = mutableMapOf(),
+        private val existingIds: MutableSet<Long> = mutableSetOf(),
     ) : OsCalendarGateway {
         private var nextId = 100L
         override fun listCalendars(includeGoogleAccounts: Boolean): List<LocalCalendarInfo> = emptyList()
@@ -302,7 +340,10 @@ class CalendarSyncEngineTest {
         }
         override fun deleteEvent(localEventId: Long) {
             events.remove(localEventId)
+            existingIds.remove(localEventId)
         }
+        override fun eventExists(localEventId: Long): Boolean =
+            localEventId in events || localEventId in existingIds
     }
 
     private class FakeGoogleCalendarGateway(
@@ -322,6 +363,13 @@ class CalendarSyncEngineTest {
             nextSyncToken = "tok_${nextId}",
             syncTokenReset = syncTokenResetNext,
         )
+        override suspend fun findRecurringInstanceId(
+            accessToken: String,
+            calendarId: String,
+            masterEventId: String,
+            originalStartEpochMs: Long,
+            allDay: Boolean,
+        ): String? = "${masterEventId}_inst_$originalStartEpochMs"
         override suspend fun createEvent(accessToken: String, calendarId: String, event: GoogleEventDto): GoogleEventDto {
             val id = "g_new_${nextId++}"
             val saved = event.copy(id = id, updated = Instant.now().toString())

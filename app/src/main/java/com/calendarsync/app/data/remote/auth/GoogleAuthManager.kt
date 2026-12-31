@@ -48,6 +48,9 @@ class GoogleAuthManager @Inject constructor(
     )
 
     private var authState: AuthState = loadAuthState()
+    private var activeAuthService: AuthorizationService? = null
+    @Volatile
+    private var isExchangingToken: Boolean = false
 
     private val _signedInEmail = MutableStateFlow(loadEmailIfAuthorized())
     val signedInEmail: StateFlow<String?> = _signedInEmail.asStateFlow()
@@ -59,9 +62,25 @@ class GoogleAuthManager @Inject constructor(
         _authFlowEvent.value = null
     }
 
+    fun resetInProgressIfIdle() {
+        if (!isExchangingToken && _authFlowEvent.value is AuthFlowEvent.InProgress) {
+            _authFlowEvent.value = null
+            disposeActiveAuthService()
+        }
+    }
+
+    private fun disposeActiveAuthService() {
+        activeAuthService?.let { service ->
+            runCatching { service.dispose() }
+        }
+        activeAuthService = null
+    }
+
     fun startAuthorizationFlow(activity: Activity, clientId: String) {
+        disposeActiveAuthService()
         _authFlowEvent.value = AuthFlowEvent.InProgress
         val authService = AuthorizationService(activity)
+        activeAuthService = authService
         val request = AuthorizationRequest.Builder(
             serviceConfig,
             clientId.trim(),
@@ -92,6 +111,7 @@ class GoogleAuthManager @Inject constructor(
     }
 
     suspend fun handleAuthorizationResponse(intent: Intent): Result<String?> {
+        disposeActiveAuthService()
         intent.putExtra(EXTRA_AUTH_HANDLED, true)
         val response = AuthorizationResponse.fromIntent(intent)
         val exception = AuthorizationException.fromIntent(intent)
@@ -117,6 +137,7 @@ class GoogleAuthManager @Inject constructor(
 
         val state = AuthState(response, null)
         val authService = AuthorizationService(context)
+        isExchangingToken = true
         val tokenResult = try {
             suspendCancellableCoroutine<Result<String?>> { cont ->
                 authService.performTokenRequest(response.createTokenExchangeRequest()) { tokenResp, tokenEx ->
@@ -130,6 +151,7 @@ class GoogleAuthManager @Inject constructor(
                 }
             }
         } finally {
+            isExchangingToken = false
             authService.dispose()
         }
 
@@ -166,6 +188,7 @@ class GoogleAuthManager @Inject constructor(
     }
 
     suspend fun signOut() {
+        disposeActiveAuthService()
         authState = AuthState()
         prefs.edit().clear().apply()
         _signedInEmail.value = null

@@ -41,6 +41,13 @@ class MainActivity : ComponentActivity() {
         handleAuthCallbackIfNeeded(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (!GoogleAuthManager.isAuthCallbackIntent(intent)) {
+            authRepository.resetInProgressIfIdle()
+        }
+    }
+
     private fun handleAuthCallbackIfNeeded(intent: Intent?) {
         if (intent == null || !GoogleAuthManager.isAuthCallbackIntent(intent)) return
         lifecycleScope.launch {

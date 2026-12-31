@@ -35,7 +35,9 @@ class EventDiffCalculator @Inject constructor() {
             append(event.startEpochMs).append('\n')
             append(event.endEpochMs).append('\n')
             append(event.allDay).append('\n')
-            append(event.timeZoneId).append('\n')
+            if (event.recurrenceRule != null) {
+                append(event.timeZoneId).append('\n')
+            }
             append(event.recurrenceRule.orEmpty()).append('\n')
             append(event.originalStartEpochMs ?: -1L).append('\n')
             append(remindersCanonical)
