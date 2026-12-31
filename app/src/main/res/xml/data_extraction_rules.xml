@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="database" path="calendar_sync.db" />
+        <exclude domain="sharedpref" path="auth_state.xml" />
+    </cloud-backup>
+</data-extraction-rules>

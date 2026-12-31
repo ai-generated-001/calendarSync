@@ -1,0 +1,10 @@
+## Copy this file to local.properties (gitignored) and fill in your values.
+## Android SDK location (automatically set by Android Studio)
+sdk.dir=/opt/android-sdk
+
+## Google OAuth 2.0 Client ID (Android/iOS/Desktop client from Google Cloud Console)
+## Optional: can also be overridden at runtime in the app's Settings screen.
+GOOGLE_OAUTH_CLIENT_ID=
+
+## Custom redirect URI registered with AppAuth (must match appAuthRedirectScheme in build.gradle.kts)
+GOOGLE_OAUTH_REDIRECT_URI=com.calendarsync.app:/oauth2redirect

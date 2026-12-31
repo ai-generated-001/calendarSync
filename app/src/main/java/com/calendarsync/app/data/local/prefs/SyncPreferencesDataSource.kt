@@ -1,0 +1,65 @@
+package com.calendarsync.app.data.local.prefs
+
+import android.content.Context
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.calendarsync.app.BuildConfig
+import com.calendarsync.app.domain.model.ConflictPolicy
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import javax.inject.Inject
+import javax.inject.Singleton
+
+private val Context.syncPrefsDataStore by preferencesDataStore(name = "sync_preferences")
+
+data class SyncSettings(
+    val pastWindowMonths: Int = 3,
+    val futureWindowMonths: Int = 12,
+    val periodicIntervalMinutes: Int = 30,
+    val conflictPolicy: ConflictPolicy = ConflictPolicy.LAST_WRITE_WINS_GOOGLE,
+    val oauthClientIdOverride: String = "",
+) {
+    val effectiveOAuthClientId: String
+        get() = oauthClientIdOverride.ifBlank { BuildConfig.GOOGLE_OAUTH_CLIENT_ID }
+}
+
+@Singleton
+class SyncPreferencesDataSource @Inject constructor(
+    @ApplicationContext private val context: Context,
+) {
+    private object Keys {
+        val PAST_WINDOW_MONTHS = intPreferencesKey("past_window_months")
+        val FUTURE_WINDOW_MONTHS = intPreferencesKey("future_window_months")
+        val PERIODIC_INTERVAL_MINUTES = intPreferencesKey("periodic_interval_minutes")
+        val CONFLICT_POLICY = stringPreferencesKey("conflict_policy")
+        val OAUTH_CLIENT_ID_OVERRIDE = stringPreferencesKey("oauth_client_id_override")
+    }
+
+    val settings: Flow<SyncSettings> = context.syncPrefsDataStore.data.map { prefs ->
+        val policyName = prefs[Keys.CONFLICT_POLICY]
+        val policy = ConflictPolicy.entries.firstOrNull { it.name == policyName }
+            ?: ConflictPolicy.LAST_WRITE_WINS_GOOGLE
+        SyncSettings(
+            pastWindowMonths = prefs[Keys.PAST_WINDOW_MONTHS] ?: 3,
+            futureWindowMonths = prefs[Keys.FUTURE_WINDOW_MONTHS] ?: 12,
+            periodicIntervalMinutes = prefs[Keys.PERIODIC_INTERVAL_MINUTES] ?: 30,
+            conflictPolicy = policy,
+            oauthClientIdOverride = prefs[Keys.OAUTH_CLIENT_ID_OVERRIDE].orEmpty(),
+        )
+    }
+
+    suspend fun updateOAuthClientIdOverride(clientId: String) {
+        context.syncPrefsDataStore.edit { it[Keys.OAUTH_CLIENT_ID_OVERRIDE] = clientId.trim() }
+    }
+
+    suspend fun updateConflictPolicy(policy: ConflictPolicy) {
+        context.syncPrefsDataStore.edit { it[Keys.CONFLICT_POLICY] = policy.name }
+    }
+
+    suspend fun updatePeriodicIntervalMinutes(minutes: Int) {
+        context.syncPrefsDataStore.edit { it[Keys.PERIODIC_INTERVAL_MINUTES] = minutes.coerceAtLeast(15) }
+    }
+}
