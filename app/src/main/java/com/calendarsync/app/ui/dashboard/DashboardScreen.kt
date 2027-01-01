@@ -43,8 +43,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.calendarsync.app.data.remote.update.AvailableUpdate
 import com.calendarsync.app.domain.model.SyncResult
 import com.calendarsync.app.sync.coloros.ColorOsHelper
+import com.calendarsync.app.ui.updates.UpdateAvailableBanner
 import java.text.DateFormat
 import java.util.Date
 
@@ -53,6 +55,8 @@ fun DashboardScreen(
     onOpenColorOsGuide: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    availableUpdate: AvailableUpdate? = null,
+    onOpenUpdateDialog: () -> Unit = {},
     viewModel: DashboardViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -92,6 +96,13 @@ fun DashboardScreen(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        if (availableUpdate != null) {
+            UpdateAvailableBanner(
+                update = availableUpdate,
+                onOpenDialog = onOpenUpdateDialog,
+            )
+        }
 
         // Permissions Banner
         if (!hasCalendarPerms) {

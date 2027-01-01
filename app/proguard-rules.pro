@@ -10,6 +10,10 @@
 -keep,allowobfuscation,allowshrinking interface kotlinx.serialization.KSerializer
 -keep class com.calendarsync.app.data.remote.google.dto.** { *; }
 -keepclassmembers class com.calendarsync.app.data.remote.google.dto.** { *; }
+-keep class com.calendarsync.app.data.remote.update.GitHubReleaseDto { *; }
+-keepclassmembers class com.calendarsync.app.data.remote.update.GitHubReleaseDto { *; }
+-keep class com.calendarsync.app.data.remote.update.GitHubAssetDto { *; }
+-keepclassmembers class com.calendarsync.app.data.remote.update.GitHubAssetDto { *; }
 
 # Retrofit
 -keep,allowobfuscation,allowshrinking interface com.calendarsync.app.data.remote.google.GoogleCalendarApi { *; }

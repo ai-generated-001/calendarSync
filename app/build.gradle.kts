@@ -39,6 +39,10 @@ val hasReleaseSigning: Boolean =
         !releaseKeyPassword.isNullOrBlank() &&
         file(releaseStoreFilePath).exists()
 
+val appVersionCode: Int = System.getenv("APP_VERSION_CODE")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+val appVersionName: String = System.getenv("APP_VERSION_NAME")?.trim()?.removePrefix("v")?.ifBlank { null } ?: "0.1.0"
+val githubRepo: String = System.getenv("GITHUB_REPO")?.ifBlank { null } ?: "ai-generated-001/calendarSync"
+
 android {
     namespace = "com.calendarsync.app"
     compileSdk {
@@ -51,8 +55,8 @@ android {
         applicationId = "com.calendarsync.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -60,6 +64,7 @@ android {
 
         buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", "\"$googleOAuthClientId\"")
         buildConfigField("String", "GOOGLE_OAUTH_REDIRECT_URI", "\"$googleOAuthRedirectUri\"")
+        buildConfigField("String", "GITHUB_REPO", "\"$githubRepo\"")
     }
 
     signingConfigs {

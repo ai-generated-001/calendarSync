@@ -60,6 +60,12 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsDataSource.updateAutoCheckUpdates(enabled)
+        }
+    }
+
     fun signOut() {
         viewModelScope.launch {
             authRepository.signOut()
