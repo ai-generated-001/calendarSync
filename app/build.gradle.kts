@@ -60,7 +60,8 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        manifestPlaceholders["appAuthRedirectScheme"] = "com.calendarsync.app"
+        manifestPlaceholders["oauthRedirectScheme"] =
+            googleOAuthRedirectUri.substringBefore(":").ifBlank { "com.calendarsync.app" }
 
         buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", "\"$googleOAuthClientId\"")
         buildConfigField("String", "GOOGLE_OAUTH_REDIRECT_URI", "\"$googleOAuthRedirectUri\"")
@@ -162,8 +163,8 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
 
-    // OAuth 2.0 + PKCE (zero Play Services dependency)
-    implementation(libs.appauth)
+    // Custom Tabs for direct OAuth 2.0 + PKCE (zero Play Services dependency)
+    implementation(libs.androidx.browser)
 
     // Testing
     testImplementation(libs.junit)

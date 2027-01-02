@@ -20,6 +20,3 @@
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn retrofit2.**
-
-# AppAuth
--keep class net.openid.appauth.** { *; }

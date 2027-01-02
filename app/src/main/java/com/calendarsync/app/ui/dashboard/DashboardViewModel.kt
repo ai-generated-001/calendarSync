@@ -66,7 +66,11 @@ class DashboardViewModel @Inject constructor(
                         errorMessage.value = event.message
                         authRepository.clearAuthFlowEvent()
                     }
-                    null -> Unit
+                    null -> {
+                        if (statusMessage.value == "Completing Google sign-in...") {
+                            statusMessage.value = null
+                        }
+                    }
                 }
             }
         }
