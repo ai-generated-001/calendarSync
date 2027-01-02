@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+
 package com.calendarsync.app.data.remote.google.dto
 
 import kotlinx.serialization.Serializable
@@ -50,12 +52,15 @@ data class GoogleEventDateTimeDto(
 
 @Serializable
 data class GoogleEventRemindersDto(
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.ALWAYS)
     val useDefault: Boolean = false,
-    val overrides: List<GoogleReminderOverrideDto> = emptyList(),
+    val overrides: List<GoogleReminderOverrideDto>? = null,
 )
 
 @Serializable
 data class GoogleReminderOverrideDto(
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.ALWAYS)
     val method: String = "popup",
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.ALWAYS)
     val minutes: Int = 10,
 )

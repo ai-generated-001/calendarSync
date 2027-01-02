@@ -9,6 +9,7 @@ import com.calendarsync.app.domain.model.EventReminder
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.TimeZone
@@ -25,14 +26,21 @@ class EventMapper @Inject constructor() {
         event: CalendarEvent,
         parentGoogleEventId: String? = null,
     ): GoogleEventDto {
-        val (startDto, endDto) = toDateTimePair(event.startEpochMs, event.endEpochMs, event.allDay, event.timeZoneId)
-        val normalizedRecurrence = event.recurrenceRule
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { if (it.startsWith("RRULE:", ignoreCase = true)) it else "RRULE:$it" }
-            ?.let { listOf(it) }
+        val safeTimeZone = normalizeTimeZone(event.timeZoneId)
+        val (startDto, endDto) = toDateTimePair(event.startEpochMs, event.endEpochMs, event.allDay, safeTimeZone)
+        val isRecurringException = parentGoogleEventId != null && event.originalStartEpochMs != null
+        val normalizedRecurrence = if (isRecurringException) {
+            null
+        } else {
+            event.recurrenceRule
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { if (it.startsWith("RRULE:", ignoreCase = true)) it else "RRULE:$it" }
+                ?.let { listOf(it) }
+        }
 
-        val originalStartDto = event.originalStartEpochMs?.let { origMs ->
+        val originalStartDto = if (isRecurringException) {
+            val origMs = event.originalStartEpochMs!!
             if (event.allDay) {
                 GoogleEventDateTimeDto(
                     date = Instant.ofEpochMilli(origMs).atZone(ZoneOffset.UTC).toLocalDate()
@@ -41,9 +49,31 @@ class EventMapper @Inject constructor() {
             } else {
                 GoogleEventDateTimeDto(
                     dateTime = Instant.ofEpochMilli(origMs).toString(),
-                    timeZone = event.timeZoneId,
+                    timeZone = safeTimeZone,
                 )
             }
+        } else {
+            null
+        }
+
+        val validOverrides = event.reminders
+            .asSequence()
+            .filter { it.minutesBefore in 0..MAX_REMINDER_MINUTES }
+            .map { reminder ->
+                val method = if (reminder.method.equals("email", ignoreCase = true)) "email" else "popup"
+                GoogleReminderOverrideDto(method = method, minutes = reminder.minutesBefore)
+            }
+            .distinct()
+            .take(MAX_REMINDER_OVERRIDES)
+            .toList()
+        val hasDefaultReminder = event.reminders.any { it.minutesBefore < 0 }
+        val remindersDto = if (validOverrides.isEmpty() && hasDefaultReminder) {
+            GoogleEventRemindersDto(useDefault = true, overrides = null)
+        } else {
+            GoogleEventRemindersDto(
+                useDefault = false,
+                overrides = validOverrides.ifEmpty { null },
+            )
         }
 
         return GoogleEventDto(
@@ -54,14 +84,8 @@ class EventMapper @Inject constructor() {
             start = startDto,
             end = endDto,
             recurrence = normalizedRecurrence,
-            recurringEventId = parentGoogleEventId ?: event.recurringEventId,
             originalStartTime = originalStartDto,
-            reminders = GoogleEventRemindersDto(
-                useDefault = false,
-                overrides = event.reminders.map {
-                    GoogleReminderOverrideDto(method = it.method, minutes = it.minutesBefore)
-                },
-            ),
+            reminders = remindersDto,
         )
     }
 
@@ -125,13 +149,20 @@ class EventMapper @Inject constructor() {
         GoogleEventDateTimeDto(date = startDate.format(DateTimeFormatter.ISO_LOCAL_DATE)) to
             GoogleEventDateTimeDto(date = endDate.format(DateTimeFormatter.ISO_LOCAL_DATE))
     } else {
+        val safeEndMs = endMs.coerceAtLeast(startMs)
         GoogleEventDateTimeDto(
             dateTime = Instant.ofEpochMilli(startMs).toString(),
             timeZone = timeZoneId,
         ) to GoogleEventDateTimeDto(
-            dateTime = Instant.ofEpochMilli(endMs).toString(),
+            dateTime = Instant.ofEpochMilli(safeEndMs).toString(),
             timeZone = timeZoneId,
         )
+    }
+
+    private fun normalizeTimeZone(rawTimeZone: String): String {
+        val trimmed = rawTimeZone.trim()
+        if (trimmed.isBlank()) return TimeZone.getDefault().id
+        return runCatching { ZoneId.of(trimmed).id }.getOrElse { TimeZone.getDefault().id }
     }
 
     private fun parseGoogleDateTime(dt: GoogleEventDateTimeDto?): Pair<Long, Boolean>? {
@@ -147,5 +178,10 @@ class EventMapper @Inject constructor() {
             }.getOrNull() ?: return null
             ms to false
         }
+    }
+
+    companion object {
+        private const val MAX_REMINDER_MINUTES = 40_320
+        private const val MAX_REMINDER_OVERRIDES = 5
     }
 }

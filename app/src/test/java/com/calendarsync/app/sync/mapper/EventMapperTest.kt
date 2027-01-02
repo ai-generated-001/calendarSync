@@ -121,4 +121,69 @@ class EventMapperTest {
         assertEquals("2027-02-14", dto.start?.date)
         assertEquals("2027-02-15", dto.end?.date)
     }
+
+    @Test
+    fun toGoogleDto_encodesDefaultReminderFieldsWithEncodeDefaultsFalse() {
+        val json = kotlinx.serialization.json.Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = false
+            explicitNulls = false
+        }
+        val start = Instant.parse("2027-01-05T10:00:00Z").toEpochMilli()
+        val end = Instant.parse("2027-01-05T11:00:00Z").toEpochMilli()
+        val event = CalendarEvent(
+            title = "Standup",
+            startEpochMs = start,
+            endEpochMs = end,
+            allDay = false,
+            timeZoneId = "UTC",
+            reminders = listOf(EventReminder(10, "popup")),
+        )
+
+        val dto = mapper.toGoogleDto(event)
+        val encoded = json.encodeToString(GoogleEventDto.serializer(), dto)
+        assertTrue("Expected useDefault in JSON: $encoded", encoded.contains("\"useDefault\":false"))
+        assertTrue("Expected method in JSON: $encoded", encoded.contains("\"method\":\"popup\""))
+        assertTrue("Expected minutes in JSON: $encoded", encoded.contains("\"minutes\":10"))
+    }
+
+    @Test
+    fun toGoogleDto_sanitizesDefaultAndOutOfRangeReminders() {
+        val start = Instant.parse("2027-01-05T10:00:00Z").toEpochMilli()
+        val end = Instant.parse("2027-01-05T11:00:00Z").toEpochMilli()
+
+        val defaultOnlyEvent = CalendarEvent(
+            title = "Default Reminder",
+            startEpochMs = start,
+            endEpochMs = end,
+            allDay = false,
+            timeZoneId = "UTC",
+            reminders = listOf(EventReminder(-1, "popup")),
+        )
+        val defaultDto = mapper.toGoogleDto(defaultOnlyEvent)
+        assertTrue(defaultDto.reminders!!.useDefault)
+        assertNull(defaultDto.reminders!!.overrides)
+
+        val noisyEvent = CalendarEvent(
+            title = "Noisy Reminders",
+            startEpochMs = start,
+            endEpochMs = end,
+            allDay = false,
+            timeZoneId = "UTC",
+            reminders = listOf(
+                EventReminder(5, "popup"),
+                EventReminder(5, "popup"),
+                EventReminder(10, "email"),
+                EventReminder(15, "popup"),
+                EventReminder(30, "popup"),
+                EventReminder(60, "popup"),
+                EventReminder(120, "popup"),
+                EventReminder(50_000, "popup"),
+            ),
+        )
+        val noisyDto = mapper.toGoogleDto(noisyEvent)
+        assertFalse(noisyDto.reminders!!.useDefault)
+        assertEquals(5, noisyDto.reminders!!.overrides?.size)
+        assertNull(noisyDto.recurringEventId)
+    }
 }

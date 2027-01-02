@@ -22,6 +22,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import retrofit2.HttpException
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
@@ -99,7 +105,7 @@ class CalendarSyncEngine @Inject constructor(
                             mappingName = "${mapping.localCalendarName} ↔ ${mapping.googleCalendarName}",
                             isDryRun = dryRun,
                             success = false,
-                            errorMessage = t.message ?: t::class.java.simpleName,
+                            errorMessage = formatThrowable(t),
                         )
                         if (!dryRun) {
                             syncLogRepository.record(failed, "Failed ${mapping.localCalendarName}: ${failed.errorMessage}")
@@ -455,4 +461,24 @@ class CalendarSyncEngine @Inject constructor(
     private fun parseUpdatedEpochMs(raw: String?, fallbackMs: Long): Long =
         raw?.let { runCatching { OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() }
             ?: fallbackMs
+
+    private fun formatThrowable(t: Throwable): String {
+        if (t is HttpException) {
+            val code = t.code()
+            val rawBody = runCatching { t.response()?.errorBody()?.string() }.getOrNull()?.trim()
+            if (!rawBody.isNullOrBlank()) {
+                val parsed = runCatching {
+                    val errObj = Json.parseToJsonElement(rawBody).jsonObject["error"]?.jsonObject
+                    val message = errObj?.get("message")?.jsonPrimitive?.contentOrNull
+                    val reason = errObj?.get("errors")?.jsonArray?.firstOrNull()
+                        ?.jsonObject?.get("reason")?.jsonPrimitive?.contentOrNull
+                    listOfNotNull(reason, message).distinct().joinToString(" - ")
+                }.getOrNull()
+                val detail = parsed?.takeIf { it.isNotBlank() } ?: rawBody.take(240)
+                return "HTTP $code: $detail"
+            }
+            return "HTTP $code ${t.message().orEmpty()}".trim()
+        }
+        return t.message ?: t::class.java.simpleName
+    }
 }
